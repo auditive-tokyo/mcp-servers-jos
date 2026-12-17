@@ -9,6 +9,10 @@ import {
   fetchClassList,
   searchClasses,
   formatClassDocumentation,
+  getDocsConfigPath,
+  getDocsSourceConfig,
+  setDocsSourceConfig,
+  setupLocalDocsFromJucePath,
 } from "./juce-docs.js";
 
 // Create an MCP server
@@ -16,6 +20,46 @@ const server = new McpServer({
   name: "JUCE Documentation Server",
   version: "1.0.0",
 });
+
+function formatDocsConfigMarkdown(
+  config: Awaited<ReturnType<typeof getDocsSourceConfig>>,
+): string {
+  const lines: string[] = ["# JUCE Docs Source Configuration", ""];
+  lines.push(
+    `- Source: \`${config.source}\``,
+    `- Resolved From: \`${config.resolvedFrom}\``,
+    `- Config Path: \`${config.configPath}\``,
+  );
+
+  if (config.source === "local-path") {
+    lines.push(
+      `- Local Docs Path: \`${config.localDocsPath}\``,
+      "",
+      "Using local docs: all lookups stay on this machine.",
+    );
+  } else {
+    lines.push(
+      `- Base URL: \`${config.baseUrl}\``,
+      "",
+      "Tip: local docs are usually faster. Use `setup-local-juce-docs` with your JUCE path.",
+    );
+  }
+
+  lines.push(
+    "",
+    "Quick switches:",
+    "- `set-juce-docs-source` with `source=master`",
+    "- `set-juce-docs-source` with `source=develop`",
+    "- `set-juce-docs-source` with `source=custom-url` + `url`",
+    "- `setup-local-juce-docs` with `jucePath`",
+  );
+
+  return lines.join("\n");
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 // Resource for getting documentation for a specific class
 server.registerResource(
@@ -126,6 +170,99 @@ server.registerTool(
     return {
       content: [{ type: "text", text: markdown }],
     };
+  },
+);
+
+// Tool for showing the current docs source
+server.registerTool(
+  "get-juce-docs-config",
+  {
+    description:
+      "Shows the current docs source (master/develop/custom/local), where it came from, and how to switch quickly.",
+    inputSchema: z.object({}),
+  },
+  async () => {
+    const config = await getDocsSourceConfig();
+    return {
+      content: [{ type: "text", text: formatDocsConfigMarkdown(config) }],
+    };
+  },
+);
+
+// Tool for switching the docs source
+server.registerTool(
+  "set-juce-docs-source",
+  {
+    description:
+      "Switch docs source to master, develop, custom URL, or local docs path. Persists to ~/.juce-docs-mcp-server/config.json (or JUCE_DOCS_CONFIG_PATH).",
+    inputSchema: z.object({
+      source: z.enum(["master", "develop", "custom-url", "local-path"]),
+      url: z.string().optional(),
+      localDocsPath: z.string().optional(),
+    }),
+  },
+  async ({ source, url, localDocsPath }) => {
+    try {
+      const config = await setDocsSourceConfig({ source, url, localDocsPath });
+      return {
+        content: [{ type: "text", text: formatDocsConfigMarkdown(config) }],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Failed to set docs source: ${errorMessage(error)}\n\n` +
+              `Config file: ${getDocsConfigPath()}`,
+          },
+        ],
+      };
+    }
+  },
+);
+
+// Tool for configuring docs from a local JUCE checkout
+server.registerTool(
+  "setup-local-juce-docs",
+  {
+    description:
+      "Configure docs from a local JUCE checkout path. Optionally generate docs if missing.",
+    inputSchema: z.object({
+      jucePath: z.string(),
+      generateIfMissing: z.boolean().optional(),
+    }),
+  },
+  async ({ jucePath, generateIfMissing }) => {
+    try {
+      const result = await setupLocalDocsFromJucePath(
+        jucePath,
+        generateIfMissing ?? false,
+      );
+      const lines = [
+        "# Local JUCE Docs Setup Complete",
+        "",
+        `- JUCE Path: \`${jucePath}\``,
+        `- Local Docs Path: \`${result.docsPath}\``,
+        `- Generated Docs This Run: \`${result.generatedDocs ? "yes" : "no"}\``,
+        "",
+        formatDocsConfigMarkdown(result.config),
+      ];
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Failed to configure local docs: ${errorMessage(error)}\n\n` +
+              "If docs are missing and you have a JUCE checkout, retry with `generateIfMissing=true`.",
+          },
+        ],
+      };
+    }
   },
 );
 
